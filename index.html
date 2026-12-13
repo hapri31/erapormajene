@@ -4890,7 +4890,7 @@
       <td style="vertical-align:top;padding:4mm 3mm"><div>.............................,...........</div><div>Kepala Sekolah,</div><div style="height:24mm"></div><div class="dp-line"></div><div>NIP.</div></td></tr>`;
     return `
       <div class="depan-page dp-cover">
-        <img src="${LOGO_DAERAH}" alt="" style="height:46mm;margin-top:2mm" />
+        <img src="${(sch && sch.logo_pemda) || LOGO_DAERAH}" alt="" style="height:46mm;max-width:60mm;object-fit:contain;margin-top:2mm" />
         <div style="font-size:24pt;font-weight:700;margin-top:9mm;line-height:1.3">SEKOLAH DASAR<br>( SD )</div>
         <img src="${LOGO_TWH}" alt="" style="height:48mm;margin-top:10mm" />
         <div style="font-size:15pt;font-weight:700;margin-top:10mm">Nama Peserta Didik</div>

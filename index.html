@@ -970,6 +970,15 @@
     if (r.hari_efektif < 1) { showToast('Hari efektif minimal 1', 'error'); return; }
     const total = r.w_harian + r.w_sts + r.w_sas + r.w_hadir + r.w_sikap + r.w_aktif;
     if (total !== 100 && !confirm('Total bobot ' + total + '% (bukan 100%). Nilai akhir tetap dinormalkan menurut bobot. Lanjutkan menyimpan?')) return;
+    if (state.session && (state.session.role === 'wali_kelas' || state.session.role === 'guru_mapel')) {
+      // Guru: rumus hanya berlaku untuk akun guru itu sendiri
+      const uid = state.session.user && state.session.user.id;
+      if (!uid) { showToast('Akun tidak ditemukan', 'error'); return; }
+      const ok = await dbSave('pengguna_sekolah', { rumus_nilai: r }, uid);
+      if (ok) { if (state.session.user) state.session.user.rumus_nilai = r; showToast('Rumus nilai akhir Anda tersimpan'); render(); }
+      else showToast('Jika gagal, jalankan migrasi_rumus_nilai_guru.sql di Supabase', 'error');
+      return;
+    }
     if (state.session && state.session.role === 'operator') {
       // Operator: rumus disimpan untuk sekolahnya sendiri
       const sch = getCurrentSekolah();
@@ -995,7 +1004,8 @@
   };
   window.__rumusReset = () => {
     // Isi kembali kotak dengan rumus bawaan (belum tersimpan sampai klik Simpan Rumus)
-    const R = (state.session && state.session.role === 'operator') ? rumusNilai(true) : RUMUS_DEFAULT;
+    const rl_ = state.session && state.session.role;
+    const R = (rl_ === 'wali_kelas' || rl_ === 'guru_mapel') ? rumusNilai(false, true) : (rl_ === 'operator') ? rumusNilai(true) : RUMUS_DEFAULT;
     const set = (id, v) => { const e = document.getElementById(id); if (e) e.value = v; };
     set('rm-w_harian', R.w_harian); set('rm-w_sts', R.w_sts); set('rm-w_sas', R.w_sas); set('rm-w_hadir', R.w_hadir); set('rm-w_sikap', R.w_sikap); set('rm-w_aktif', R.w_aktif);
     set('rm-hari', R.hari_efektif);
@@ -1052,13 +1062,14 @@
   function renderPengaturanTab() {
     const nama = appNama();
     const superAdmin = state.session && state.session.role === 'admin';
+    const isGuru = state.session && (state.session.role === 'wali_kelas' || isGuruMapel());
     return `
       <div class="space-y-5 max-w-3xl">
         <div>
-          <h2 class="text-2xl font-extrabold text-slate-900">${superAdmin ? 'Pengaturan Aplikasi' : 'Pengaturan Sekolah'}</h2>
+          <h2 class="text-2xl font-extrabold text-slate-900">${superAdmin ? 'Pengaturan Aplikasi' : isGuru ? 'Pengaturan' : 'Pengaturan Sekolah'}</h2>
           <p class="text-xs text-slate-500 mt-1">${superAdmin
             ? 'Logo dan nama gugus tampil di halaman login, menu samping, dan ikon tab browser. Hanya Super Admin yang dapat mengubahnya.'
-            : 'Atur rumus perhitungan Nilai Akhir untuk sekolah Anda.'}</p>
+            : isGuru ? 'Unggah tanda tangan digital Anda dan atur rumus perhitungan Nilai Akhir.' : 'Atur rumus perhitungan Nilai Akhir untuk sekolah Anda.'}</p>
         </div>
 
         ${superAdmin ? `
@@ -1091,7 +1102,7 @@
 
         ` : ''}
 
-        <div class="glass-card rounded-3xl p-6">
+        ${isGuru ? '' : `<div class="glass-card rounded-3xl p-6">
           ${(() => {
             const sk = getCurrentSekolah() || {};
             return `
@@ -1116,7 +1127,7 @@
               </div>
             </div>`;
           })()}
-        </div>
+        </div>`}
 
         <div class="glass-card rounded-3xl p-6">
           ${(() => {
@@ -1126,8 +1137,8 @@
             <h3 class="text-sm font-extrabold text-slate-900 uppercase tracking-wide mb-1">Tanda Tangan Digital &amp; Stempel</h3>
             <p class="text-[11px] text-slate-500 mb-3">Dipakai pada cetak rapor bila opsi &ldquo;Tampilkan Scan TTD/Stempel&rdquo; dipilih di menu Cetak Rapor${sk.nama_sekolah ? ' &mdash; <strong>' + esc(sk.nama_sekolah) + '</strong>' : ''}. Disarankan PNG berlatar transparan.</p>
             ${ttdRowHtml('Tanda tangan Kepala Sekolah' + (sk.nama_kepsek ? ' (' + esc(sk.nama_kepsek) + ')' : ''), 'ttd_kepsek', sk.ttd_kepsek)}
-            ${ttdRowHtml('Stempel sekolah', 'stempel', sk.stempel)}
-            ${guru.map(u => ttdRowHtml('Tanda tangan Guru Kelas ' + esc(u.kelas_ampu) + (u.rombel_ampu ? ' ' + esc(u.rombel_ampu) : '') + ' &mdash; ' + esc(u.nama_lengkap), 'u:' + u.id, u.ttd)).join('')}`;
+            ${isGuru ? '' : ttdRowHtml('Stempel sekolah', 'stempel', sk.stempel)}
+            ${isGuru ? (() => { const me = state.data.pengguna_sekolah.find(x => x.id === state.session.user.id) || state.session.user; return ttdRowHtml('Tanda tangan saya &mdash; ' + esc(me.nama_lengkap || ''), 'u:' + me.id, me.ttd); })() : guru.map(u => ttdRowHtml('Tanda tangan Guru Kelas ' + esc(u.kelas_ampu) + (u.rombel_ampu ? ' ' + esc(u.rombel_ampu) : '') + ' &mdash; ' + esc(u.nama_lengkap), 'u:' + u.id, u.ttd)).join('')}`;
           })()}
         </div>
 
@@ -1337,10 +1348,18 @@
     aktif: { 1: 70, 2: 65, 3: 60 }
   };
   // Rumus yang dipakai: rumus sekolah (diatur Operator) -> rumus bawaan gugus (Super Admin) -> bawaan aplikasi
-  function rumusNilai(hanyaGugus) {
-    let sch = null;
+  function rumusNilai(hanyaGugus, tanpaPribadi) {
+    let sch = null, pribadi = null;
     if (!hanyaGugus) { try { sch = getCurrentSekolah(); } catch (e) {} }
-    const r = (sch && sch.rumus_nilai) || (state.appSetting && state.appSetting.rumus_nilai) || {};
+    // Akun guru memakai rumus pribadinya sendiri (tidak mempengaruhi guru lain)
+    if (!hanyaGugus && !tanpaPribadi && state.session && (state.session.role === 'wali_kelas' || state.session.role === 'guru_mapel')) {
+      try {
+        const uid = state.session.user && state.session.user.id;
+        const me = ((state.data && state.data.pengguna_sekolah) || []).find(x => x.id === uid) || state.session.user;
+        pribadi = me && me.rumus_nilai;
+      } catch (e) {}
+    }
+    const r = pribadi || (sch && sch.rumus_nilai) || (state.appSetting && state.appSetting.rumus_nilai) || {};
     const n = (v, d) => (v === undefined || v === null || v === '' || isNaN(Number(v))) ? d : Number(v);
     return {
       w_harian: n(r.w_harian, RUMUS_DEFAULT.w_harian), w_sts: n(r.w_sts, RUMUS_DEFAULT.w_sts), w_sas: n(r.w_sas, RUMUS_DEFAULT.w_sas),
@@ -5834,7 +5853,7 @@
       { id: 'transkrip', label: 'Transkrip Ijazah', icon: 'award' },
       { id: 'pengaturan', label: 'Pengaturan', icon: 'settings' }
     ];
-    const navItemsBase = isGuruMapel() ? allNav.filter(n => ['dashboard', 'mapel', 'tp', 'nilai', 'rekap', 'kok_nilai'].includes(n.id))
+    const navItemsBase = isGuruMapel() ? allNav.filter(n => ['dashboard', 'mapel', 'tp', 'nilai', 'rekap', 'kok_nilai', 'pengaturan'].includes(n.id))
       : state.session.role === 'wali_kelas' ? allNav.filter(n => n.id !== 'sekolah')
       : state.session.role === 'operator' ? allNav.filter(n => !['nilai', 'non_akademik'].includes(n.id))
       : allNav;
@@ -5842,7 +5861,7 @@
     const navItems = navItemsBase.filter(n => {
       const rl = state.session.role;
       if (n.id === 'transkrip') return rl === 'admin' || rl === 'operator' || (rl === 'wali_kelas' && String(state.session.user.kelas_ampu) === '6');
-      if (n.id === 'pengaturan') return rl === 'admin' || rl === 'operator';
+      if (n.id === 'pengaturan') return true;
       if (n.id === 'kok_master') return rl === 'admin' || rl === 'operator';
       if (n.id === 'kok_nilai') return rl === 'admin' || rl === 'operator' || isKoordinator();
       return true;

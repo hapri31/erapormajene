@@ -2409,11 +2409,17 @@
             <h2 class="text-xl font-extrabold text-slate-900">Data Peserta Didik</h2>
             <p class="text-xs text-slate-500">Sekolah: <strong>${esc(getCurrentSekolah()?.nama_sekolah || '-')}</strong> • ${list.length} murid${isOperatorS ? ' • dikelompokkan per kelas' : ''}</p>
           </div>
-          <button onclick="window.__openModal('siswaForm', { sekolah_id: '${state.selectedSekolahId}', kelas: '${defaultKelas}', fase: 'C' })"
-            class="px-4 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold flex items-center gap-1.5 self-start">
-            <i data-lucide="user-plus" class="w-4 h-4"></i> Tambah Murid
-          </button>
+          <div class="flex flex-wrap gap-2 self-start">
+            <button onclick="window.__impToggle('siswa')" class="px-4 py-2.5 rounded-xl ${state.impOpen === 'siswa' ? 'bg-red-50 border-red-300 text-red-800' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'} border text-xs font-bold flex items-center gap-1.5">
+              <i data-lucide="upload" class="w-4 h-4"></i> Impor / Template Excel
+            </button>
+            <button onclick="window.__openModal('siswaForm', { sekolah_id: '${state.selectedSekolahId}', kelas: '${defaultKelas}', fase: 'C' })"
+              class="px-4 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold flex items-center gap-1.5">
+              <i data-lucide="user-plus" class="w-4 h-4"></i> Tambah Murid
+            </button>
+          </div>
         </div>
+        ${state.impOpen === 'siswa' ? renderImporPanel('siswa') : ''}
         ${adminBlock}
         ${isAdminS ? `<h3 class="text-sm font-extrabold text-slate-800 mb-2">Daftar Murid — ${esc(getCurrentSekolah()?.nama_sekolah || '')}</h3>` : ''}
         ${kelasBlock}
@@ -2588,6 +2594,35 @@
     return { error: '', items };
   }
 
+  // Gabungkan nilai hasil impor (TP/STS/SAS) dengan data yang ada; Nilai Harian, status TP, deskripsi, dan Nilai Akhir dihitung otomatis
+  function barisNilaiImpor(ex, sw, m, c, semester) {
+    const tps = m ? getTpList(m.id, sw.kelas, semester) : [];
+    const lama = ex && ex.nilai_tp && typeof ex.nilai_tp === 'object' ? { ...ex.nilai_tp } : {};
+    if (c.tp) Object.entries(c.tp).forEach(([no, v]) => { const t = tps[Number(no) - 1]; if (t) lama[t.id] = v; });
+    const kkm = m ? kkmOf(m.id, sw.kelas) : 75;
+    const ok = [], need = [], idOk = [], idNeed = [];
+    tps.forEach(t => {
+      const st = tpStatus(lama[t.id], kkm);
+      if (st === 'T') { ok.push({ t: t.teks_tp, n: tpNum(lama[t.id]) }); idOk.push(t.id); }
+      else if (st === 'P') { need.push({ t: t.teks_tp, n: tpNum(lama[t.id]) }); idNeed.push(t.id); }
+    });
+    const rataT = tps.length ? rataTp(tps.map(t => tpNum(lama[t.id]))) : null;
+    const harian = c.harian !== undefined ? c.harian : (rataT !== null ? rataT : (ex && ex.nilai_harian != null ? ex.nilai_harian : null));
+    const sts = c.sts !== undefined ? c.sts : (ex && ex.nilai_sts != null ? ex.nilai_sts : null);
+    const sas = c.sas !== undefined ? c.sas : (ex && ex.nilai_sas != null ? ex.nilai_sas : null);
+    let akhir = c.nilai !== undefined ? c.nilai : null;
+    if (akhir === null) {
+      const na = state.data.data_non_akademik.find(n => n.siswa_id === sw.id && String(n.semester) === String(semester)) || {};
+      const h = hitungNilaiAkhirBobot({ harian, sts, sas, sakit: na.sakit, izin: na.izin, alpa: na.tanpa_keterangan, sikap: lama._sikap, aktif: lama._aktif });
+      akhir = h === '' ? (ex ? ex.nilai_akhir : 0) : h;
+    }
+    const adaTp = c.tp && tps.length;
+    return {
+      nilai_akhir: akhir, nilai_harian: harian, nilai_sts: sts, nilai_sas: sas, nilai_tp: lama,
+      capaian_kompetensi: c.capaian !== undefined ? c.capaian : (adaTp ? buildDeskripsi(akhir, urutTp(ok, 'desc'), urutTp(need, 'asc')) : (ex ? ex.capaian_kompetensi : '') || ''),
+      tp_tercapai: adaTp ? idOk : (ex ? ex.tp_tercapai : []) || [], tp_perlu: adaTp ? idNeed : (ex ? ex.tp_perlu : []) || []
+    };
+  }
   function buildNilaiPreview(rows) {
     const [head, ...body] = rows;
     const mapelList = getFilteredMapel();
@@ -2598,6 +2633,14 @@
     const nilaiCols = [], capCols = [], ignored = [];
     head.forEach((h, i) => {
       if (i === colNis || i === colNama || String(h).trim() === '') return;
+      const pm = String(h).match(/^(.*?)\s*\|\s*(TP\s*(\d+)|A?STS|A?SAS|Harian)\s*$/i);
+      if (pm) {
+        const mp = mapelList.find(x => normKey(x.nama_mapel) === normKey(pm[1]));
+        if (!mp) { ignored.push(String(h)); return; }
+        const kk = pm[2].toLowerCase().replace(/^a/, '');
+        nilaiCols.push({ i, mapel: mp, kind: kk.startsWith('tp') ? 'tp' : kk, tpNo: pm[3] ? Number(pm[3]) : 0 });
+        return;
+      }
       const raw = normKey(h);
       let kind = 'nilai', m = mapelList.find(x => normKey(x.nama_mapel) === raw);
       if (!m) {
@@ -2621,13 +2664,14 @@
       const it = { no: n + 2, nama: sis ? sis.nama_murid : (nama || nis), siswa: sis, cells: {}, warn: [], status: 'ok' };
       if (!sis) { it.status = 'error'; it.warn.push('Siswa tidak ditemukan' + (state.session.role === 'wali_kelas' ? ' di kelas Anda' : '')); return it; }
       const cellOf = (mid) => (it.cells[mid] = it.cells[mid] || {});
-      nilaiCols.forEach(({ i, mapel, kind }) => {
+      nilaiCols.forEach(({ i, mapel, kind, tpNo }) => {
         const v = String(r[i] ?? '').trim().replace(',', '.');
         if (v === '') return;
         if (!berlaku(mapel, sis.kelas)) { const w = mapel.nama_mapel + ' tidak berlaku di kelas ' + sis.kelas; if (!it.warn.includes(w)) it.warn.push(w); return; }
         const num = Number(v);
         if (isNaN(num) || num < 0 || num > 100) { it.warn.push(mapel.nama_mapel + ': "' + v + '" bukan nilai 0–100'); return; }
-        cellOf(mapel.id)[kind === 'nilai' ? 'nilai' : kind] = Math.round(num);
+        if (kind === 'tp') { const c = cellOf(mapel.id); (c.tp = c.tp || {})[tpNo] = Math.round(num); }
+        else cellOf(mapel.id)[kind === 'nilai' ? 'nilai' : kind] = Math.round(num);
       });
       capCols.forEach(({ i, mapel }) => {
         const v = String(r[i] ?? '').trim();
@@ -2641,31 +2685,28 @@
     return { error: '', items, notes, semester };
   }
 
-  function renderImporTab() {
-    const imp = state.imp;
-    const role = state.session.role;
-    if (isGuruMapel() && imp.type === 'siswa') imp.type = 'nilai';
+  // Panel impor/unduh template (dipakai di menu Data Siswa dan Input Nilai)
+  function renderImporPanel(type) {
+    const imp = state.imp.type === type ? state.imp : { type, fileName: '', items: [], notes: [], error: '', busy: false };
     const items = imp.items || [];
     const okCount = items.filter(i => imp.type === 'siswa' ? i.status !== 'error' : (i.status === 'ok' || i.status === 'warn')).length;
     const errCount = items.filter(i => i.status === 'error').length;
-    const tabBtn = (t, label) => `<button onclick="window.__impType('${t}')" class="px-4 py-2 rounded-xl text-xs font-bold ${imp.type === t ? 'bg-red-700 text-white' : 'bg-white text-slate-600 border border-slate-200'}">${label}</button>`;
+    const impKelasOpsi = [...new Set(getFilteredSiswa().map(kelasLabel))].sort((x, y) => String(x).localeCompare(String(y), undefined, { numeric: true }));
+    const impKelasPilih = impKelasOpsi.includes(state.impKelas) ? state.impKelas : (impKelasOpsi[0] || '');
     return `
-      <div class="space-y-5">
-        <div class="glass-card rounded-3xl p-6">
-          <h2 class="text-xl font-extrabold text-slate-900">Impor Data dari Excel / CSV</h2>
-          <p class="text-xs text-slate-500 mt-1">${role === 'wali_kelas' ? 'Hanya data kelas ' + state.session.user.kelas_ampu + (state.session.user.rombel_ampu ? ' ' + state.session.user.rombel_ampu : '') + ' yang bisa diimpor.' : isGuruMapel() ? 'Hanya nilai mata pelajaran yang Anda ampu yang bisa diimpor.' : 'Data masuk ke sekolah yang sedang dipilih.'}</p>
-          <div class="flex flex-wrap gap-2 mt-4">
-            ${isGuruMapel() ? '' : tabBtn('siswa', 'Data Siswa')}
-            ${tabBtn('nilai', 'Nilai Semua Mapel')}
-          </div>
+      <div class="mb-5">
+        <div class="flex items-center justify-between mb-2">
+          <h3 class="text-sm font-extrabold text-slate-900 flex items-center gap-2"><i data-lucide="upload" class="w-4 h-4 text-red-700"></i> ${type === 'siswa' ? 'Impor Data Siswa dari Excel / CSV' : 'Impor Nilai per TP, STS, SAS dari Excel / CSV'}</h3>
+          <button type="button" onclick="window.__impToggle('${type}')" class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-600 hover:bg-slate-50 text-[11px] font-bold">Tutup</button>
         </div>
-
-        <div class="glass-card rounded-3xl p-6 space-y-5 text-xs">
+        <div class="glass-card rounded-3xl p-6 space-y-5 text-xs border border-red-100">
           <div>
             <div class="font-extrabold text-slate-900 text-sm mb-1">1. Unduh template</div>
             <p class="text-slate-500 mb-2">${imp.type === 'siswa'
               ? 'Kolom: Nama Murid, NIS, NISN, Kelas, Rombel, Fase (Rombel dan Fase boleh kosong, otomatis dari kelas). NIS yang sudah ada akan diperbarui, bukan digandakan. Kolom biodata lengkap (Tempat Lahir, Nama Ayah, dst.) opsional dan dipakai untuk halaman depan rapor.'
-              : 'Template berisi daftar siswa dan tiga kolom per mata pelajaran: STS, SAS, dan nilai akhir (0–100). Nilai per TP diisi di menu Input Nilai. Opsional: kolom "Capaian [nama mapel]" untuk deskripsi. Nilai yang sudah ada ikut terisi.'}</p>
+              : 'Pilih kelas, lalu unduh template: berisi daftar siswa dan kolom per mata pelajaran berupa TP 1…TP n, STS, dan SAS (0–100). Nilai Harian (rata-rata TP) dan Nilai Akhir dihitung otomatis. Lembar &ldquo;Daftar TP&rdquo; memuat teks tiap TP. Nilai yang sudah ada ikut terisi.'}</p>
+            ${imp.type === 'nilai' ? `<div class="flex flex-wrap items-center gap-2 mb-2"><span class="font-bold text-slate-700">Kelas:</span>
+              <select onchange="window.__impKelas(this.value)" class="px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold">${impKelasOpsi.map(k => `<option value="${esc(k)}" ${k === impKelasPilih ? 'selected' : ''}>Kelas ${esc(k)}</option>`).join('')}</select></div>` : ''}
             <button onclick="window.__impTemplate()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5">
               <i data-lucide="download" class="w-4 h-4"></i> Unduh Template ${imp.type === 'siswa' ? 'Siswa' : 'Nilai'} (.xlsx)
             </button>
@@ -2714,8 +2755,7 @@
             </div>
           </div>` : ''}
         </div>
-      </div>
-    `;
+      </div>`;
   }
 
   // =========================================================================
@@ -2965,7 +3005,8 @@
   }
 
   function renderNilaiTab() {
-    return modeBarHtml(state.nilaiMode, 'window.__setNilaiMode') + (state.nilaiMode === 'cetak' ? renderNilaiCetakTab() : state.nilaiMode === 'kelas' ? renderNilaiKelasTab() : renderNilaiSiswaTab());
+    const tombolImpor = `<div class="flex justify-end mb-3 no-print"><button onclick="window.__impToggle('nilai')" class="px-4 py-2.5 rounded-xl ${state.impOpen === 'nilai' ? 'bg-red-50 border-red-300 text-red-800' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'} border text-xs font-bold flex items-center gap-1.5"><i data-lucide="upload" class="w-4 h-4"></i> Impor / Template Nilai (Excel)</button></div>`;
+    return tombolImpor + (state.impOpen === 'nilai' ? renderImporPanel('nilai') : '') + modeBarHtml(state.nilaiMode, 'window.__setNilaiMode') + (state.nilaiMode === 'cetak' ? renderNilaiCetakTab() : state.nilaiMode === 'kelas' ? renderNilaiKelasTab() : renderNilaiSiswaTab());
   }
   function renderNonAkademikTab() {
     return renderNonAkademikSiswaTab();
@@ -5789,12 +5830,11 @@
       { id: 'non_akademik', label: 'Ekskul & Catatan', icon: 'clipboard-check' },
       { id: 'kok_master', label: 'Master Kokurikuler', icon: 'layers' },
       { id: 'kok_nilai', label: 'Nilai Kokurikuler', icon: 'sparkles' },
-      { id: 'impor', label: 'Impor Data', icon: 'upload' },
       { id: 'cetak', label: 'Cetak Rapor', icon: 'printer' },
       { id: 'transkrip', label: 'Transkrip Ijazah', icon: 'award' },
       { id: 'pengaturan', label: 'Pengaturan', icon: 'settings' }
     ];
-    const navItemsBase = isGuruMapel() ? allNav.filter(n => ['dashboard', 'mapel', 'tp', 'nilai', 'rekap', 'impor', 'kok_nilai'].includes(n.id))
+    const navItemsBase = isGuruMapel() ? allNav.filter(n => ['dashboard', 'mapel', 'tp', 'nilai', 'rekap', 'kok_nilai'].includes(n.id))
       : state.session.role === 'wali_kelas' ? allNav.filter(n => n.id !== 'sekolah')
       : state.session.role === 'operator' ? allNav.filter(n => !['nilai', 'non_akademik'].includes(n.id))
       : allNav;
@@ -5814,7 +5854,6 @@
     else if (state.activeTab === 'sekolah') contentHtml = renderSekolahTab();
     else if (state.activeTab === 'siswa') contentHtml = renderSiswaTab();
     else if (state.activeTab === 'mapel') contentHtml = renderMapelTab();
-    else if (state.activeTab === 'impor') contentHtml = renderImporTab();
     else if (state.activeTab === 'tp') contentHtml = renderTpTab();
     else if (state.activeTab === 'nilai') contentHtml = renderNilaiTab();
     else if (state.activeTab === 'non_akademik') contentHtml = renderNonAkademikTab();
@@ -6356,6 +6395,13 @@
     showToast('9 Mata Pelajaran SD standar berhasil ditambahkan');
   };
 
+  window.__impToggle = (t) => {
+    if (state.impOpen === t) { state.impOpen = ''; render(); return; }
+    state.impOpen = t;
+    state.imp = { type: t, fileName: '', items: [], notes: [], error: '', busy: false };
+    render();
+  };
+  window.__impKelas = (k) => { state.impKelas = k; render(); };
   window.__impType = (t) => { state.imp = { type: t, fileName: '', items: [], notes: [], error: '', busy: false }; render(); };
   window.__impReset = () => { state.imp = { type: state.imp.type, fileName: '', items: [], notes: [], error: '', busy: false }; render(); };
 
@@ -6378,29 +6424,49 @@
   window.__impTemplate = async () => {
     try {
       const X = await loadXlsx();
-      let aoa, name;
+      let aoa, name, daftarTp = null;
       const sch = getCurrentSekolah();
       if (state.imp.type === 'siswa') {
         const kls = state.session.role === 'wali_kelas' ? String(state.session.user.kelas_ampu) : '5';
         aoa = [['Nama Murid', 'NIS', 'NISN', 'Kelas', 'Rombel', 'Fase', ...BIO_FIELDS.map(f => f.l)], ['Contoh Nama Murid', '1001', '0123456789', kls, 'A', faseDariKelas(kls), ...BIO_FIELDS.map(f => f.ph || '')]];
         name = 'template_siswa.xlsx';
       } else {
-        const mapel = getFilteredMapel();
         const semester = String(sch?.semester || '2');
-        aoa = [['NIS', 'Nama Murid', ...mapel.flatMap(m => ['Harian ' + m.nama_mapel, 'STS ' + m.nama_mapel, 'SAS ' + m.nama_mapel, m.nama_mapel])]];
-        getFilteredSiswa().forEach(s => {
-          const row = [s.nis || '', s.nama_murid];
+        const opsi = [...new Set(getFilteredSiswa().map(kelasLabel))].sort((x, y) => String(x).localeCompare(String(y), undefined, { numeric: true }));
+        const kls = opsi.includes(state.impKelas) ? state.impKelas : opsi[0];
+        const murid = getFilteredSiswa().filter(x => kelasLabel(x) === kls).sort((p, q) => String(p.nama_murid).localeCompare(String(q.nama_murid)));
+        if (!murid.length) throw new Error('Belum ada siswa pada kelas yang dipilih');
+        const kelasNum = murid[0].kelas;
+        const mapel = getFilteredMapel().filter(m => berlaku(m, kelasNum));
+        const tpsOf = m => getTpList(m.id, kelasNum, semester);
+        const head = ['NIS', 'Nama Murid'];
+        mapel.forEach(m => {
+          const tps = tpsOf(m);
+          if (!tps.length) head.push(m.nama_mapel + ' | Harian');
+          tps.forEach((t, i) => head.push(m.nama_mapel + ' | TP ' + (i + 1)));
+          head.push(m.nama_mapel + ' | STS', m.nama_mapel + ' | SAS');
+        });
+        aoa = [head];
+        murid.forEach(sw => {
+          const row = [sw.nis || '', sw.nama_murid];
           mapel.forEach(m => {
-            const ex = state.data.nilai_mapel.find(n => n.siswa_id === s.id && n.mapel_id === m.id && String(n.semester) === semester);
-            row.push(ex && ex.nilai_harian != null ? ex.nilai_harian : '', ex && ex.nilai_sts != null ? ex.nilai_sts : '', ex && ex.nilai_sas != null ? ex.nilai_sas : '', ex && ex.nilai_akhir ? ex.nilai_akhir : '');
+            const ex = state.data.nilai_mapel.find(n => n.siswa_id === sw.id && n.mapel_id === m.id && String(n.semester) === semester);
+            const sv = ex && ex.nilai_tp && typeof ex.nilai_tp === 'object' ? ex.nilai_tp : {};
+            const tps = tpsOf(m);
+            if (!tps.length) row.push(ex && ex.nilai_harian != null ? ex.nilai_harian : '');
+            tps.forEach(t => { const v = tpNum(sv[t.id]); row.push(v === null ? '' : v); });
+            row.push(ex && ex.nilai_sts != null ? ex.nilai_sts : '', ex && ex.nilai_sas != null ? ex.nilai_sas : '');
           });
           aoa.push(row);
         });
+        daftarTp = [['Mata Pelajaran', 'TP ke-', 'Tujuan Pembelajaran']];
+        mapel.forEach(m => tpsOf(m).forEach((t, i) => daftarTp.push([m.nama_mapel, i + 1, t.teks_tp])));
         name = 'template_nilai.xlsx';
       }
       const ws = X.utils.aoa_to_sheet(aoa);
       const wb = X.utils.book_new();
       X.utils.book_append_sheet(wb, ws, 'Data');
+      if (daftarTp) { const w2 = X.utils.aoa_to_sheet(daftarTp); w2['!cols'] = [{ wch: 34 }, { wch: 8 }, { wch: 90 }]; X.utils.book_append_sheet(wb, w2, 'Daftar TP'); }
       X.writeFile(wb, name);
     } catch (err) {
       showToast(err.message || 'Gagal membuat template', 'error');
@@ -6432,11 +6498,10 @@
         imp.items.filter(i => i.status === 'ok' || i.status === 'warn').forEach(i => {
           Object.entries(i.cells).forEach(([mid, c]) => {
             const ex = state.data.nilai_mapel.find(n => n.siswa_id === i.siswa.id && n.mapel_id === mid && String(n.semester) === semester);
-            if (ex) {
-              updates.push({ ...ex, nilai_akhir: c.nilai !== undefined ? c.nilai : ex.nilai_akhir, nilai_harian: c.harian !== undefined ? c.harian : ex.nilai_harian, nilai_sts: c.sts !== undefined ? c.sts : ex.nilai_sts, nilai_sas: c.sas !== undefined ? c.sas : ex.nilai_sas, capaian_kompetensi: c.capaian !== undefined ? c.capaian : ex.capaian_kompetensi });
-            } else {
-              inserts.push({ siswa_id: i.siswa.id, mapel_id: mid, semester, tahun_ajaran, nilai_akhir: c.nilai !== undefined ? c.nilai : 0, nilai_harian: c.harian ?? null, nilai_sts: c.sts ?? null, nilai_sas: c.sas ?? null, capaian_kompetensi: c.capaian || '' });
-            }
+            const mp = state.data.mata_pelajaran.find(x => x.id === mid);
+            const f = barisNilaiImpor(ex, i.siswa, mp, c, semester);
+            if (ex) updates.push({ ...ex, ...f });
+            else inserts.push({ siswa_id: i.siswa.id, mapel_id: mid, semester, tahun_ajaran, ...f });
           });
         });
         await dbBulk('nilai_mapel', inserts, updates);
